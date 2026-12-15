@@ -2,19 +2,29 @@ package com.example.fieldvision
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import com.example.fieldvision.databinding.ActivityMainBinding
+import org.tensorflow.lite.task.vision.detector.Detection
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), ObjectDetectorHelper.DetectorListener {
 
     private lateinit var binding: ActivityMainBinding
+    private lateinit var objectDetectorHelper: ObjectDetectorHelper
+    private lateinit var cameraExecutor: ExecutorService
+    private lateinit var bitmapBuffer: Bitmap
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -30,6 +40,9 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        cameraExecutor = Executors.newSingleThreadExecutor()
+        objectDetectorHelper = ObjectDetectorHelper(context = this, listener = this)
+
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             == PackageManager.PERMISSION_GRANTED
         ) {
@@ -44,20 +57,74 @@ class MainActivity : AppCompatActivity() {
         providerFuture.addListener({
             val cameraProvider = providerFuture.get()
 
-            val preview = Preview.Builder().build().also {
-                it.setSurfaceProvider(binding.previewView.surfaceProvider)
-            }
+            val preview = Preview.Builder()
+                .setTargetAspectRatio(AspectRatio.RATIO_4_3)
+                .build()
+                .also { it.setSurfaceProvider(binding.previewView.surfaceProvider) }
+
+            val imageAnalyzer = ImageAnalysis.Builder()
+                .setTargetAspectRatio(AspectRatio.RATIO_4_3)
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                .build()
+                .also { analysis ->
+                    analysis.setAnalyzer(cameraExecutor) { image ->
+                        detectObjects(image)
+                    }
+                }
 
             try {
                 cameraProvider.unbindAll()
                 cameraProvider.bindToLifecycle(
                     this,
                     CameraSelector.DEFAULT_BACK_CAMERA,
-                    preview
+                    preview,
+                    imageAnalyzer
                 )
             } catch (e: Exception) {
                 Toast.makeText(this, "Kamera başlatılamadı", Toast.LENGTH_LONG).show()
             }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun detectObjects(image: ImageProxy) {
+        if (!::bitmapBuffer.isInitialized) {
+            bitmapBuffer = Bitmap.createBitmap(
+                image.width,
+                image.height,
+                Bitmap.Config.ARGB_8888
+            )
+        }
+
+        image.use { bitmapBuffer.copyPixelsFromBuffer(it.planes[0].buffer) }
+
+        objectDetectorHelper.detect(bitmapBuffer, image.imageInfo.rotationDegrees)
+    }
+
+    override fun onResults(
+        results: List<Detection>?,
+        inferenceTime: Long,
+        imageHeight: Int,
+        imageWidth: Int
+    ) {
+        runOnUiThread {
+            val list = results ?: emptyList()
+            binding.overlayView.setResults(list, imageHeight, imageWidth)
+
+            val fps = if (inferenceTime > 0) 1000 / inferenceTime else 0
+            binding.infoText.text = "FPS: $fps | Nesne: ${list.size} | ${inferenceTime} ms"
+        }
+    }
+
+    override fun onError(error: String) {
+        runOnUiThread {
+            Toast.makeText(this, error, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        cameraExecutor.shutdown()
+        objectDetectorHelper.close()
     }
 }
