@@ -26,6 +26,12 @@ class MainActivity : AppCompatActivity(), ObjectDetectorHelper.DetectorListener 
     private lateinit var cameraExecutor: ExecutorService
     private lateinit var bitmapBuffer: Bitmap
 
+    @Volatile private var lowLightEnabled = false
+    @Volatile private var filterEnabled = true
+
+    private val vehicleLabels = setOf("car", "motorcycle", "bus", "truck", "bicycle")
+    private val personLabel = "person"
+
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
@@ -42,6 +48,13 @@ class MainActivity : AppCompatActivity(), ObjectDetectorHelper.DetectorListener 
 
         cameraExecutor = Executors.newSingleThreadExecutor()
         objectDetectorHelper = ObjectDetectorHelper(context = this, listener = this)
+
+        binding.lowLightSwitch.setOnCheckedChangeListener { _, isChecked ->
+            lowLightEnabled = isChecked
+        }
+        binding.filterSwitch.setOnCheckedChangeListener { _, isChecked ->
+            filterEnabled = isChecked
+        }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             == PackageManager.PERMISSION_GRANTED
@@ -98,6 +111,10 @@ class MainActivity : AppCompatActivity(), ObjectDetectorHelper.DetectorListener 
 
         image.use { bitmapBuffer.copyPixelsFromBuffer(it.planes[0].buffer) }
 
+        if (lowLightEnabled) {
+            ImageEnhancer.enhance(bitmapBuffer)
+        }
+
         objectDetectorHelper.detect(bitmapBuffer, image.imageInfo.rotationDegrees)
     }
 
@@ -108,11 +125,25 @@ class MainActivity : AppCompatActivity(), ObjectDetectorHelper.DetectorListener 
         imageWidth: Int
     ) {
         runOnUiThread {
-            val list = results ?: emptyList()
-            binding.overlayView.setResults(list, imageHeight, imageWidth)
+            val all = results ?: emptyList()
 
+            val shown = if (filterEnabled) {
+                all.filter {
+                    val label = it.categories.firstOrNull()?.label
+                    label == personLabel || label in vehicleLabels
+                }
+            } else {
+                all
+            }
+
+            binding.overlayView.setResults(shown, imageHeight, imageWidth)
+
+            val vehicleCount = shown.count { it.categories.firstOrNull()?.label in vehicleLabels }
+            val personCount = shown.count { it.categories.firstOrNull()?.label == personLabel }
             val fps = if (inferenceTime > 0) 1000 / inferenceTime else 0
-            binding.infoText.text = "FPS: $fps | Nesne: ${list.size} | ${inferenceTime} ms"
+
+            binding.infoText.text =
+                "FPS: $fps | Araç: $vehicleCount | Kişi: $personCount | ${inferenceTime} ms"
         }
     }
 
